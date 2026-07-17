@@ -143,6 +143,72 @@ def set_channel(interface: str, channel: int):
         warn(f"Could not lock channel {channel}: {e.stderr.decode().strip()}")
 
 
+def _wpa_socket_exists(iface: str) -> bool:
+    for d in ("/var/run/wpa_supplicant", "/run/wpa_supplicant"):
+        if os.path.exists(os.path.join(d, iface)):
+            return True
+    return False
+
+
+def _kill_iface_procs(iface: str):
+    if shutil.which("nmcli"):
+        for cmd in (
+            ["nmcli", "device", "disconnect", iface],
+            ["nmcli", "device", "set", iface, "managed", "no"],
+        ):
+            try:
+                subprocess.run(cmd, capture_output=True, check=False, timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+
+    if shutil.which("wpa_cli") and _wpa_socket_exists(iface):
+        try:
+            subprocess.run(["wpa_cli", "-i", iface, "terminate"],
+                           capture_output=True, check=False, timeout=3)
+            time.sleep(0.2)
+        except subprocess.TimeoutExpired:
+            pass
+
+    for pattern in (
+        f"wpa_supplicant.*[- ]{iface}([^a-z0-9]|$)",
+        f"dhclient.*{iface}",
+    ):
+        try:
+            subprocess.run(["pkill", "-f", pattern],
+                           capture_output=True, check=False, timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+
+    time.sleep(0.2)
+
+
+def _restore_iface_to_nm(iface: str):
+    if shutil.which("nmcli"):
+        subprocess.run(["nmcli", "device", "set", iface, "managed", "yes"],
+                       capture_output=True, check=False, timeout=5)
+        subprocess.run(["nmcli", "device", "connect", iface],
+                       capture_output=True, check=False, timeout=10)
+    else:
+        subprocess.run(["ip", "link", "set", iface, "up"],
+                       capture_output=True, check=False)
+
+
+def _rfkill_unblock_iface(iface: str):
+    import glob
+    try:
+        phy_link = f"/sys/class/net/{iface}/phy80211"
+        if os.path.exists(phy_link):
+            phy_name = os.path.basename(os.readlink(phy_link))
+            for rfk_path in glob.glob(f"/sys/class/ieee80211/{phy_name}/rfkill*"):
+                rfk_idx = os.path.basename(rfk_path).replace("rfkill", "")
+                subprocess.run(["rfkill", "unblock", rfk_idx],
+                               capture_output=True, timeout=3)
+                return
+    except Exception:
+        pass
+    subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3)
+
+
 def _list_monitor_ifaces() -> set:
     try:
         out = subprocess.run(["iw", "dev"], capture_output=True, text=True, timeout=4).stdout
@@ -163,7 +229,7 @@ def _list_monitor_ifaces() -> set:
 def enable_monitor_mode(iface: str) -> str:
     info(f"Enabling monitor mode on {iface}…")
     before = _list_monitor_ifaces()
-    subprocess.run(["airmon-ng", "check", "kill"], capture_output=True)
+    _kill_iface_procs(iface)
     subprocess.run(["airmon-ng", "start", iface], capture_output=True, text=True)
     time.sleep(0.5)
     after = _list_monitor_ifaces()
@@ -180,29 +246,18 @@ def enable_monitor_mode(iface: str) -> str:
     warn(f"Could not detect monitor interface — assuming {mon}")
     return mon
 
-def disable_monitor_mode(mon_iface: str):
+def disable_monitor_mode(mon_iface: str, base_iface: str | None = None):
     info(f"Restoring {mon_iface} to managed mode…")
-    # Try to stop monitor mode – don't crash on any error
     try:
         subprocess.run(["airmon-ng", "stop", mon_iface],
                        capture_output=True, check=False)
     except Exception as e:
         warn(f"airmon-ng stop failed: {e}")
 
-    # Restart network manager using the most common init commands.
-    # We try several and ignore all failures, so the cleanup never crashes.
-    for cmd in (
-        ["service", "NetworkManager", "start"],
-        ["systemctl", "restart", "NetworkManager"],
-        ["service", "network-manager", "start"],
-    ):
-        try:
-            subprocess.run(cmd, capture_output=True, check=False)
-            break  # exit loop on first success
-        except FileNotFoundError:
-            continue
-        except Exception:
-            continue
+    if base_iface is None:
+        base_iface = mon_iface[:-3] if mon_iface.endswith("mon") else mon_iface
+
+    _restore_iface_to_nm(base_iface)
 
 
 def get_iface_mac(iface: str) -> str | None:
@@ -274,6 +329,7 @@ class KTO:
         self.target_bssid: str | None   = None
         self.target_channel: int | None = channel
         self._mon_created: bool         = False
+        self._base_iface: str | None    = None   # original iface before monitor rename
 
         # Thread-shared state
         self._clients: set[str]      = set()
@@ -295,22 +351,25 @@ class KTO:
     # ── Cleanup ─────────────────────────────────────────────────────────────
 
     def _cleanup(self):
-        # Always remove temp files – ignore any errors
         try:
             shutil.rmtree(self._tmpdir, ignore_errors=True)
         except Exception:
             pass
 
-        # Kill any wpa_supplicant we may have started during PMF bypass
         try:
-            subprocess.run(["pkill", "-9", "wpa_supplicant"], capture_output=True, timeout=3)
+            mon = self.interface
+            if shutil.which("wpa_cli") and _wpa_socket_exists(mon):
+                subprocess.run(["wpa_cli", "-i", mon, "terminate"],
+                               capture_output=True, check=False, timeout=3)
+                time.sleep(0.2)
+            subprocess.run(["pkill", "-f", f"wpa_supplicant.*[- ]{mon}([^a-z0-9]|$)"],
+                           capture_output=True, check=False)
         except Exception:
             pass
 
-        # Restore interface only if we created a monitor interface
         if self._mon_created and self.auto_monitor:
             try:
-                disable_monitor_mode(self.interface)
+                disable_monitor_mode(self.interface, base_iface=self._base_iface)
             except Exception:
                 pass
 
@@ -640,8 +699,7 @@ class KTO:
 
         # Airgeddon‑style mode switch: operate directly on the monitor iface
         info(f"Switching {mon_iface} to managed…")
-        subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3)
-        subprocess.run(["rfkill", "unblock", "all"],  capture_output=True, timeout=3)
+        _rfkill_unblock_iface(mon_iface)
         subprocess.run(["ip", "link", "set", mon_iface, "down"], capture_output=True, timeout=4)
         time.sleep(0.3)
         r = subprocess.run(["iw", mon_iface, "set", "type", "managed"],
@@ -660,8 +718,12 @@ class KTO:
             return False
         good(f"{mon_iface} is managed ✓")
 
-        # Kill any stale wpa_supplicant
-        subprocess.run(["pkill", "-9", "wpa_supplicant"], capture_output=True, timeout=3)
+        if shutil.which("wpa_cli") and _wpa_socket_exists(mon_iface):
+            subprocess.run(["wpa_cli", "-i", mon_iface, "terminate"],
+                           capture_output=True, check=False, timeout=3)
+            time.sleep(0.2)
+        subprocess.run(["pkill", "-f", f"wpa_supplicant.*[- ]{mon_iface}([^a-z0-9]|$)"],
+                       capture_output=True, check=False)
         subprocess.run(["rm", "-f", f"/var/run/wpa_supplicant/{mon_iface}"], capture_output=True, timeout=2)
         time.sleep(0.3)
 
@@ -736,7 +798,8 @@ class KTO:
                     try:   wpas_proc.terminate(); wpas_proc.wait(timeout=3)
                     except Exception: wpas_proc.kill()
                     wpas_proc = None
-                subprocess.run(["pkill", "-9", "wpa_supplicant"], capture_output=True, timeout=2)
+                subprocess.run(["pkill", "-f", f"wpa_supplicant.*[- ]{mon_iface}([^a-z0-9]|$)"],
+                               capture_output=True, check=False)
                 time.sleep(1.0)
 
         except Exception as e:
@@ -745,7 +808,8 @@ class KTO:
             if wpas_proc:
                 try:   wpas_proc.terminate(); wpas_proc.wait(timeout=3)
                 except Exception: wpas_proc.kill()
-            subprocess.run(["pkill", "-9", "wpa_supplicant"], capture_output=True, timeout=2)
+            subprocess.run(["pkill", "-f", f"wpa_supplicant.*[- ]{mon_iface}([^a-z0-9]|$)"],
+                           capture_output=True, check=False)
             if wpa_conf_path:
                 try:   os.unlink(wpa_conf_path)
                 except Exception: pass
@@ -1103,9 +1167,10 @@ class KTO:
             check_dependency("aireplay-ng")
         if self.auto_monitor:
             check_dependency("airmon-ng")
-            self.interface  = enable_monitor_mode(self.interface)
+            self._base_iface = self.interface          # save before rename
+            self.interface   = enable_monitor_mode(self.interface)
             self._mon_created = True
-            conf.iface      = self.interface
+            conf.iface       = self.interface
 
         # Add our own interface MAC to the whitelist so we never kick ourselves
         my_mac = get_iface_mac(self.interface)
