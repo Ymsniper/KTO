@@ -118,6 +118,11 @@ sudo python3 kto.py -i wlan0mon -t "CorpNet"
 # let KTO handle monitor mode
 sudo python3 kto.py -i wlan0 -t "CorpNet" --auto-monitor
 
+# if you have a second wireless interface on the machine (e.g. wlan1 for internet),
+# whitelist its MAC so KTO doesn't deauth it — get it with: ip link show wlan1
+sudo python3 kto.py -i wlan0 -t "CorpNet" --auto-monitor -w AA:BB:CC:DD:EE:FF
+# or drop it in a file and use --whitelist-file white.txt
+
 # aggressive mode — no reconnect window
 sudo python3 kto.py -i wlan0mon -t "CorpNet" --aggressive
 
