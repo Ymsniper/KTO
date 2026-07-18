@@ -12,7 +12,7 @@ Usage        : sudo python3 kto.py -i wlan0 -t "MyNetwork" [options]
 
 """
 
-VERSION = "2.1.6"   # keep this in sync with github releases
+VERSION = "2.1.7"   # keep this in sync with github releases
 
 import argparse
 import os
