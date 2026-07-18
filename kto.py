@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KTO — Kick Them Out  v2.1.6
+KTO — Kick Them Out  v2.1.7
 WiFi deauthentication tool with experimental PMF bypass (WPA2+PMF only).
 
 Kicks all connected devices from a target network, except whitelisted ones.
