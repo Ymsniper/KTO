@@ -294,20 +294,109 @@ def enable_monitor_mode(iface: str) -> str:
     warn(f"Could not detect monitor interface — assuming {mon}")
     return mon
 
+def _find_usb_sysfs_path(iface: str) -> str | None:
+    """
+    Walk sysfs upward from the interface's device node until we hit the USB
+    device directory (identified by the presence of 'idVendor').
+    Returns None for PCIe/SDIO adapters where USB reset makes no sense.
+    """
+    candidates: list[str] = [f"/sys/class/net/{iface}/device"]
+    phy = _get_phy_for_iface(iface)
+    if phy:
+        candidates.append(f"/sys/class/ieee80211/{phy}/device")
+    for base in candidates:
+        if not os.path.exists(base):
+            continue
+        try:
+            path = os.path.realpath(base)
+            while path and path != "/" and len(path) > 4:
+                if os.path.exists(os.path.join(path, "idVendor")):
+                    return path
+                path = os.path.dirname(path)
+        except Exception:
+            pass
+    return None
+
+
+def _usb_reset_iface(usb_path: str):
+    """
+    Toggle the USB port's 'authorized' attribute 0 → 1.
+    This forces the host controller to do a full hardware reset and
+    re-enumerate the device — equivalent to physically unplugging and
+    re-plugging the adapter, but without removing it from the port.
+    """
+    auth = os.path.join(usb_path, "authorized")
+    try:
+        with open(auth, "w") as f:
+            f.write("0\n")
+        time.sleep(0.5)
+        with open(auth, "w") as f:
+            f.write("1\n")
+        good("USB port reset triggered — adapter re-enumerating…")
+    except PermissionError:
+        warn("USB reset requires root — are you running with sudo?")
+    except Exception as e:
+        warn(f"USB reset error: {e}")
+
+
+def _wait_for_iface(iface: str, timeout: float = 15.0) -> bool:
+    """Poll sysfs until the interface re-appears (post USB re-enumeration)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(f"/sys/class/net/{iface}"):
+            time.sleep(1.5)   # let the driver finish its init sequence
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def disable_monitor_mode(mon_iface: str, base_iface: str | None = None):
     info(f"Restoring {mon_iface} to managed mode…")
 
     if base_iface is None:
         base_iface = mon_iface[:-3] if mon_iface.endswith("mon") else mon_iface
 
-    # resolve phy before del — sysfs entry is gone after
-    phy = _get_phy_for_iface(mon_iface)
+    # Resolve both before we touch anything — sysfs entries disappear after del
+    phy      = _get_phy_for_iface(mon_iface)
+    usb_path = _find_usb_sysfs_path(mon_iface) or _find_usb_sysfs_path(base_iface)
 
+    # ── Stage 1: airmon-ng stop ───────────────────────────────────────────────
+    # This is the proper inverse of airmon-ng start: it tears down the monitor
+    # VIF, quiesces the driver, and recreates the managed interface for us.
+    if shutil.which("airmon-ng"):
+        try:
+            r = subprocess.run(["airmon-ng", "stop", mon_iface],
+                               capture_output=True, check=False, timeout=12)
+            if r.returncode == 0:
+                good(f"airmon-ng stopped {mon_iface} ✓")
+                _restore_iface_to_nm(base_iface)
+                return
+            warn(f"airmon-ng stop exited {r.returncode} — escalating…")
+        except subprocess.TimeoutExpired:
+            warn(f"airmon-ng stop {mon_iface} timed out — escalating…")
+
+    # ── Stage 2: USB reset (adapter wedged after heavy TX) ───────────────────
+    # After dozens of burst cycles the kernel driver can lock up entirely —
+    # even ip-link-down hangs.  A USB re-enumeration is equivalent to a
+    # physical unplug/replug: the driver is torn down cleanly by the USB stack,
+    # the adapter comes back fresh in managed mode, and NM picks it up.
+    if usb_path:
+        info(f"Adapter wedged — USB reset via {usb_path}")
+        _usb_reset_iface(usb_path)
+        if _wait_for_iface(base_iface, timeout=15):
+            good(f"{base_iface} back online after USB reset ✓")
+            _restore_iface_to_nm(base_iface)
+        else:
+            warn(f"{base_iface} did not re-appear within 15 s — unplug and replug manually")
+        return
+
+    # ── Stage 3: plain iw del + managed rebuild (PCIe / no USB path) ─────────
     try:
         subprocess.run(["iw", "dev", mon_iface, "del"],
-                       capture_output=True, check=False, timeout=6)
+                       capture_output=True, check=False, timeout=10)
     except subprocess.TimeoutExpired:
-        warn(f"iw dev {mon_iface} del timed out")
+        warn(f"iw dev {mon_iface} del timed out — adapter may need manual reset")
+        return
 
     time.sleep(0.3)
 
@@ -411,6 +500,7 @@ class KTO:
 
         self._running                = threading.Event()
         self._running.set()
+        self._deauth_thread: threading.Thread | None = None   # joined on exit
 
         self._tmpdir = tempfile.mkdtemp(prefix="kto_")
         conf.iface   = interface
@@ -464,7 +554,12 @@ class KTO:
         try:
             print()
             self._running.clear()
-            time.sleep(0.5)   # let deauth/scan threads finish their current op
+            # Wait for the deauth thread to finish its current sendp burst.
+            # Without this, sendp holds an open raw socket on wlan1mon while
+            # disable_monitor_mode tries to delete the interface → kernel wedge.
+            if self._deauth_thread and self._deauth_thread.is_alive():
+                self._deauth_thread.join(timeout=6.0)
+            time.sleep(0.3)   # let airodump-ng flush too
             info("Stopping KTO.")
             with self._stats_lock:
                 stats_copy = dict(self._stats)
@@ -1439,8 +1534,8 @@ class KTO:
             threading.Thread(target=self._table_loop, daemon=True, name="table").start()
 
         if self.aggressive and not self.scan_only:
-            deauth_t = threading.Thread(target=self._deauth_loop, daemon=True, name="deauth")
-            deauth_t.start()
+            self._deauth_thread = threading.Thread(target=self._deauth_loop, daemon=True, name="deauth")
+            self._deauth_thread.start()
 
         scan_t.join()
 
