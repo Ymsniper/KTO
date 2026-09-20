@@ -9,6 +9,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Config {
     pub interface: String,
     pub ssid: String,
+    pub bssid: Option<Mac>,
+    pub clients: HashSet<Mac>,
     pub whitelist: HashSet<Mac>,
     pub channel: Option<u8>,
     pub count: u32,
@@ -36,11 +38,14 @@ REQUIRED:
     -t, --target <SSID>       Target network name
 
 OPTIONS:
+    -b, --bssid <MAC>         Target one AP by BSSID (for band-steered / multi-AP SSIDs)
     -c, --channel <N>         Lock to a channel (skips the discovery sweep)
+        --client <MACS>       Always target these client MACs, even if idle/unseen
     -w, --whitelist <MACS>    Comma-separated MACs to spare
         --whitelist-file <F>  File of MACs to spare, one per line (# = comment)
     -n, --count <N>           Frames per burst per vector (default 8)
-    -s, --sleep <SECS>        Seconds between attack rounds (default 1.0)
+    -s, --sleep <SECS>        Seconds between attack rounds (default 0.05, hammers
+                              continuously; raise it to throttle)
         --reason <N>          Deauth reason code (default 7 = class-3-frame)
         --broadcast           Also send broadcast deauth on non-PMF networks
         --scan-only           Discover clients, send nothing
@@ -89,10 +94,12 @@ pub fn parse() -> Config {
 
     let mut interface = None;
     let mut ssid = None;
+    let mut bssid = None;
+    let mut clients = HashSet::new();
     let mut whitelist = HashSet::new();
     let mut channel = None;
     let mut count = 8u32;
-    let mut sleep = 1.0f64;
+    let mut sleep = 0.05f64;
     let mut reason = REASON_CLASS3;
     let mut broadcast = false;
     let mut scan_only = false;
@@ -110,7 +117,15 @@ pub fn parse() -> Config {
         match a {
             "-i" | "--interface" => interface = Some(next(&args, &mut i, a)),
             "-t" | "--target" => ssid = Some(next(&args, &mut i, a)),
+            "-b" | "--bssid" => {
+                let v = next(&args, &mut i, a);
+                bssid = Some(parse_mac(&v).unwrap_or_else(|| {
+                    eprintln!("error: {a} expects a MAC, got {v}");
+                    exit(2);
+                }));
+            }
             "-c" | "--channel" => channel = Some(parse_u8(&next(&args, &mut i, a), a)),
+            "--client" => add_macs(&mut clients, &next(&args, &mut i, a)),
             "-w" | "--whitelist" => add_macs(&mut whitelist, &next(&args, &mut i, a)),
             "--whitelist-file" => {
                 let path = next(&args, &mut i, a);
@@ -173,6 +188,8 @@ pub fn parse() -> Config {
     Config {
         interface,
         ssid,
+        bssid,
+        clients,
         whitelist,
         channel,
         count,

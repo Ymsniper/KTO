@@ -3,9 +3,13 @@ use std::io;
 use std::mem;
 use std::os::raw::c_void;
 use std::os::unix::io::RawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 // Not exposed by the libc crate on all versions.
 const PACKET_IGNORE_OUTGOING: libc::c_int = 23;
+
+static SEND_ERR_WARNED: AtomicBool = AtomicBool::new(false);
 
 pub fn ifindex(name: &str) -> Option<i32> {
     let c = CString::new(name).ok()?;
@@ -94,10 +98,26 @@ pub fn open_socket(ifindex: i32) -> Result<RawFd, String> {
     Ok(fd)
 }
 
-/// One raw frame including its radiotap header. Returns false on hard error.
+/// One raw frame including its radiotap header. The socket is non-blocking, so
+/// a full TX queue returns EAGAIN; we retry briefly instead of dropping the
+/// frame, which matters when injecting fast. Returns false only on a real error.
 pub fn send(fd: RawFd, pkt: &[u8]) -> bool {
-    let n = unsafe { libc::write(fd, pkt.as_ptr() as *const c_void, pkt.len()) };
-    n >= 0
+    for _ in 0..64 {
+        let n = unsafe { libc::write(fd, pkt.as_ptr() as *const c_void, pkt.len()) };
+        if n >= 0 {
+            return true;
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EAGAIN) {
+            std::thread::sleep(Duration::from_micros(200));
+            continue;
+        }
+        if !SEND_ERR_WARNED.swap(true, Ordering::Relaxed) {
+            eprintln!("[-] frame injection failed: {err}");
+        }
+        return false;
+    }
+    false
 }
 
 /// Non-blocking read. None means "nothing waiting" (or a transient error).
