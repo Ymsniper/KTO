@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "kto"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "libc",
  "ratatui",

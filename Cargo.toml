@@ -1,6 +1,6 @@
 [package]
 name = "kto"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 description = "Kick Them Out - PMF-aware 802.11 client disconnection tool"
 license = "MIT"
