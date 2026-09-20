@@ -6,8 +6,8 @@ finds the clients, and picks a disconnection method that fits the network's
 security.
 
 The old versions only really worked against open-management WPA/WPA2. This one
-handles PMF (802.11w) and WPA3 too, without needing the network password, using
-frame-level techniques that don't rely on forging protected management frames.
+also has vectors for PMF (802.11w) and WPA3, no password needed, though those
+are broadcast-only and best-effort (see below).
 
 > Authorized use only. Run this against networks you own or have written
 > permission to test. Unauthorized deauthentication is illegal in most places.
@@ -38,6 +38,12 @@ Both hit the whole BSS and can't honor a whitelist, so they are opt-in via
 `--broadcast` (which also adds a broadcast deauth). Use it when you need to
 disconnect PMF/WPA3 clients and can accept that whitelisted devices go down too.
 `--all-vectors` is a synonym for turning the broadcast vectors on.
+
+Bottom line: on WPA2 the whitelist works and per-client deauth is enough. On
+WPA3/PMF nothing lands by default, the per-client frames (deauth, and a targeted
+CSA too) are protected and ignored, so you have to pass `--broadcast` to
+disconnect those clients, and that takes down the whole BSS, so the whitelist no
+longer applies.
 
 One honest caveat: WPA3 with PMF is built to resist forged management frames.
 No unauthenticated attacker can guarantee a kick against it. These vectors are
@@ -89,6 +95,9 @@ sudo ./target/release/kto -i wlan0mon -t "CorpNet" -c 6
 # band-steered SSID: target the exact AP the device is on
 sudo ./target/release/kto -i wlan0mon -t "CorpNet" -b 62:a6:dd:6d:0a:24
 
+# WPA3 / PMF: per-client is blocked, so broadcast to kick (whole BSS, no whitelist)
+sudo ./target/release/kto -i wlan0mon -t "CorpNet" -b 62:a6:dd:6d:0a:24 --broadcast
+
 # spare your own devices
 sudo ./target/release/kto -i wlan0 -t "CorpNet" --auto-monitor -w AA:BB:CC:DD:EE:FF
 
@@ -118,7 +127,7 @@ sudo ./target/release/kto -i wlan0mon -t "CorpNet" --all-vectors
 | `--scan-only` | off | Discover clients, send nothing |
 | `--auto-monitor` | off | Enable monitor mode on start, restore on exit |
 | `--csa-channel` | 14 | Channel the CSA vectors herd clients onto |
-| `--all-vectors` | off | Fire every vector regardless of AP security |
+| `--all-vectors` | off | Synonym for `--broadcast` (turn the broadcast vectors on) |
 | `--no-deauth` | off | Disable deauth/disassoc |
 | `--no-csa` | off | Disable the channel-switch vectors |
 | `--no-anon` | off | Disable anonymous reassociation |
