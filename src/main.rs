@@ -205,7 +205,7 @@ fn run(
                                 target.rsn_ie = bi.rsn_ie;
                             }
                         }
-                    } else if let Some(c) = dot11::data_client(frame, &ap) {
+                    } else if let Some(c) = dot11::client_of(frame, &ap) {
                         if c != ap && !whitelist.contains(&c) {
                             match clients.entry(c) {
                                 std::collections::hash_map::Entry::Occupied(mut e) => {

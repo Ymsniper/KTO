@@ -152,6 +152,42 @@ pub fn data_client(buf: &[u8], bssid: &Mac) -> Option<Mac> {
     Some(client)
 }
 
+/// Client MAC from a data frame, or from an association / authentication /
+/// deauth management frame tied to `bssid`. Catching management frames means a
+/// client kicked before it ever sends data (common under a broadcast attack)
+/// still shows up, and its reconnect attempts keep its "last seen" fresh.
+pub fn client_of(buf: &[u8], bssid: &Mac) -> Option<Mac> {
+    if let Some(c) = data_client(buf, bssid) {
+        return Some(c);
+    }
+    let f = dot11(buf)?;
+    if (f[0] >> 2) & 0x03 != 0 {
+        return None; // not a management frame
+    }
+    // (re)assoc req/resp, auth, disassoc, deauth: addr3 is the BSSID and the
+    // client is the other address. Beacons/probes/actions are excluded.
+    match (f[0] >> 4) & 0x0f {
+        0 | 1 | 2 | 3 | 10 | 11 | 12 => {}
+        _ => return None,
+    }
+    let a1 = addr(f, 4);
+    let a2 = addr(f, 10);
+    if &addr(f, 16) != bssid {
+        return None;
+    }
+    let client = if &a1 == bssid {
+        a2
+    } else if &a2 == bssid {
+        a1
+    } else {
+        return None;
+    };
+    if client[0] & 0x01 != 0 || &client == bssid {
+        return None;
+    }
+    Some(client)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +272,21 @@ mod tests {
         f.extend_from_slice(&BSSID); // addr2 = BSSID
         f.extend_from_slice(&BSSID); // addr3
         f.extend_from_slice(&[0x00, 0x00]); // seq
+        assert_eq!(data_client(&f, &BSSID), None);
+    }
+
+    #[test]
+    fn client_of_catches_auth_frame() {
+        let client: Mac = [0x30, 0x05, 0x05, 0x4a, 0xef, 0x89];
+        let mut f = RT.to_vec();
+        f.extend_from_slice(&[0xb0, 0x00]); // management, authentication
+        f.extend_from_slice(&[0x00, 0x00]); // duration
+        f.extend_from_slice(&BSSID); // addr1 = AP
+        f.extend_from_slice(&client); // addr2 = client
+        f.extend_from_slice(&BSSID); // addr3 = BSSID
+        f.extend_from_slice(&[0x00, 0x00]); // seq
+        assert_eq!(client_of(&f, &BSSID), Some(client));
+        // data_client alone ignores management frames
         assert_eq!(data_client(&f, &BSSID), None);
     }
 }

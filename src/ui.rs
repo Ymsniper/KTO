@@ -409,12 +409,14 @@ fn clients_panel(frame: &mut Frame, area: Rect, d: &Dash) {
         .clients
         .iter()
         .map(|(mac, bursts, secs)| {
-            // Still transmitting (seen in the last 2s) means it's shrugging off
-            // the attack; going quiet means it likely dropped.
-            let (state, scol) = if *secs < 2 {
+            // Recently transmitting means it's still on (shrugging off the
+            // attack); a growing gap means it's dropping; a long gap means gone.
+            let (state, scol) = if *secs < 3 {
                 ("UP", AMBER)
+            } else if *secs < 15 {
+                ("quiet", DIM)
             } else {
-                ("quiet", GREEN)
+                ("DOWN", GREEN)
             };
             Row::new(vec![
                 Cell::from(format!(" {}", fmt_mac(mac))).style(Style::default().fg(GREEN)),
@@ -481,7 +483,7 @@ fn footer(frame: &mut Frame, area: Rect) {
         ),
         Span::styled(" quit    ", Style::default().fg(DIM)),
         Span::styled(
-            "UP = still transmitting   quiet = likely dropped",
+            "UP = active   quiet = going silent   DOWN = disconnected",
             Style::default().fg(DIM),
         ),
     ]);

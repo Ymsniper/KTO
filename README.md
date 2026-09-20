@@ -131,10 +131,13 @@ The interface MAC is whitelisted automatically so KTO never targets itself.
 
 On a real terminal KTO runs a full-screen dashboard: target details, a live
 client table, an event log, and a TX-rate sparkline, after a short boot
-animation. The client table's STATE column is the useful part, `UP` means the
-device is still transmitting (shrugging off the attack), `quiet` means it has
-gone silent and likely dropped. When several APs share the SSID you get a list
-to pick from with the arrow keys.
+animation. The STATE column is the useful part: `UP` means the device is still
+transmitting (shrugging off the attack), `quiet` means it has gone silent, and
+`DOWN` means it has been quiet long enough to count as disconnected. Clients
+stay listed once seen, and KTO picks them up from association and auth frames as
+well as data, so the table keeps working during a broadcast attack, you can
+watch each device flip to DOWN as it drops. When several APs share the SSID you
+get a list to pick from with the arrow keys.
 
 Press `q` (or Esc, or Ctrl-C) to quit. Pipe the output somewhere, or pass
 `--no-tui`, and it falls back to plain scrolling logs, which is what you want
