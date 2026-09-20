@@ -1,0 +1,18 @@
+[package]
+name = "kto"
+version = "3.0.0"
+edition = "2021"
+description = "Kick Them Out - PMF-aware 802.11 client disconnection tool"
+license = "MIT"
+
+[[bin]]
+name = "kto"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
