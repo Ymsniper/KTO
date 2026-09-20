@@ -207,9 +207,16 @@ fn run(
                         }
                     } else if let Some(c) = dot11::client_of(frame, &ap) {
                         if c != ap && !whitelist.contains(&c) {
+                            // Only data frames mean "still connected". Management
+                            // frames (auth/assoc/deauth) discover a client but must
+                            // not refresh last_seen, or a kicked device's reconnect
+                            // attempts would keep it showing UP forever.
+                            let is_data = dot11::data_client(frame, &ap).is_some();
                             match clients.entry(c) {
                                 std::collections::hash_map::Entry::Occupied(mut e) => {
-                                    e.get_mut().last_seen = Instant::now();
+                                    if is_data {
+                                        e.get_mut().last_seen = Instant::now();
+                                    }
                                 }
                                 std::collections::hash_map::Entry::Vacant(e) => {
                                     e.insert(ClientStat {
