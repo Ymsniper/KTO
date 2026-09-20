@@ -1,12 +1,68 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 pub type Mac = [u8; 6];
 pub const BROADCAST: Mac = [0xff; 6];
 
 static COLOR: AtomicBool = AtomicBool::new(true);
+static TUI: AtomicBool = AtomicBool::new(false);
+
+// When the TUI owns the screen, log lines go here instead of stdout.
+static LOG: Mutex<VecDeque<LogLine>> = Mutex::new(VecDeque::new());
+const LOG_CAP: usize = 500;
+
+#[derive(Clone, Copy)]
+pub enum Level {
+    Info,
+    Good,
+    Warn,
+    Bad,
+    Kick,
+}
+
+#[derive(Clone)]
+pub struct LogLine {
+    pub level: Level,
+    pub ts: String,
+    pub msg: String,
+}
 
 pub fn set_color(on: bool) {
     COLOR.store(on, Ordering::Relaxed);
+}
+
+pub fn set_tui(on: bool) {
+    TUI.store(on, Ordering::Relaxed);
+}
+
+fn tui_active() -> bool {
+    TUI.load(Ordering::Relaxed)
+}
+
+fn push_log(level: Level, msg: &str) {
+    if let Ok(mut q) = LOG.lock() {
+        if q.len() >= LOG_CAP {
+            q.pop_front();
+        }
+        q.push_back(LogLine {
+            level,
+            ts: ts(),
+            msg: msg.to_string(),
+        });
+    }
+}
+
+/// The most recent `max` log lines, oldest first.
+pub fn logs_snapshot(max: usize) -> Vec<LogLine> {
+    match LOG.lock() {
+        Ok(q) => q
+            .iter()
+            .skip(q.len().saturating_sub(max))
+            .cloned()
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 fn paint(code: &str, text: &str) -> String {
@@ -50,23 +106,43 @@ fn line(tag: &str, tag_code: &str, msg: &str) {
 }
 
 pub fn info(msg: &str) {
-    line("[*]", "96", msg);
+    if tui_active() {
+        push_log(Level::Info, msg);
+    } else {
+        line("[*]", "96", msg);
+    }
 }
 
 pub fn good(msg: &str) {
-    line("[+]", "92", msg);
+    if tui_active() {
+        push_log(Level::Good, msg);
+    } else {
+        line("[+]", "92", msg);
+    }
 }
 
 pub fn warn(msg: &str) {
-    line("[~]", "93", msg);
+    if tui_active() {
+        push_log(Level::Warn, msg);
+    } else {
+        line("[~]", "93", msg);
+    }
 }
 
 pub fn bad(msg: &str) {
-    line("[-]", "91", msg);
+    if tui_active() {
+        push_log(Level::Bad, msg);
+    } else {
+        line("[-]", "91", msg);
+    }
 }
 
 pub fn kick(msg: &str) {
-    line("[!]", "1;91", msg);
+    if tui_active() {
+        push_log(Level::Kick, msg);
+    } else {
+        line("[!]", "1;91", msg);
+    }
 }
 
 pub fn bold(text: &str) -> String {

@@ -10,6 +10,7 @@ pub struct Config {
     pub interface: String,
     pub ssid: String,
     pub bssid: Option<Mac>,
+    pub first: bool,
     pub clients: HashSet<Mac>,
     pub whitelist: HashSet<Mac>,
     pub channel: Option<u8>,
@@ -24,6 +25,7 @@ pub struct Config {
     pub disable_csa: bool,
     pub disable_anon: bool,
     pub csa_channel: u8,
+    pub no_tui: bool,
 }
 
 fn usage() -> String {
@@ -39,6 +41,7 @@ REQUIRED:
 
 OPTIONS:
     -b, --bssid <MAC>         Target one AP by BSSID (for band-steered / multi-AP SSIDs)
+    -f, --first               Attack the first matching AP found (skip the picker)
     -c, --channel <N>         Lock to a channel (skips the discovery sweep)
         --client <MACS>       Always target these client MACs, even if idle/unseen
     -w, --whitelist <MACS>    Comma-separated MACs to spare
@@ -47,7 +50,7 @@ OPTIONS:
     -s, --sleep <SECS>        Seconds between attack rounds (default 0.05, hammers
                               continuously; raise it to throttle)
         --reason <N>          Deauth reason code (default 7 = class-3-frame)
-        --broadcast           Also send broadcast deauth on non-PMF networks
+        --broadcast           Also use broadcast / AP-wide vectors (ignores the whitelist)
         --scan-only           Discover clients, send nothing
         --auto-monitor        Put the interface in monitor mode, restore on exit
         --csa-channel <N>     Channel the CSA attack herds clients to (default 14)
@@ -55,6 +58,7 @@ OPTIONS:
         --no-deauth           Disable deauth/disassoc vectors
         --no-csa              Disable channel-switch vectors
         --no-anon             Disable the anonymous reassociation vector
+        --no-tui              Plain scrolling output instead of the live dashboard
         --no-color            Disable ANSI colour
     -h, --help                Show this help
     -V, --version             Show version
@@ -95,6 +99,7 @@ pub fn parse() -> Config {
     let mut interface = None;
     let mut ssid = None;
     let mut bssid = None;
+    let mut first = false;
     let mut clients = HashSet::new();
     let mut whitelist = HashSet::new();
     let mut channel = None;
@@ -109,6 +114,7 @@ pub fn parse() -> Config {
     let mut disable_csa = false;
     let mut disable_anon = false;
     let mut csa_channel = 14u8;
+    let mut no_tui = false;
     let mut color = true;
 
     let mut i = 1;
@@ -124,6 +130,7 @@ pub fn parse() -> Config {
                     exit(2);
                 }));
             }
+            "-f" | "--first" => first = true,
             "-c" | "--channel" => channel = Some(parse_u8(&next(&args, &mut i, a), a)),
             "--client" => add_macs(&mut clients, &next(&args, &mut i, a)),
             "-w" | "--whitelist" => add_macs(&mut whitelist, &next(&args, &mut i, a)),
@@ -156,6 +163,7 @@ pub fn parse() -> Config {
             "--no-deauth" => disable_deauth = true,
             "--no-csa" => disable_csa = true,
             "--no-anon" => disable_anon = true,
+            "--no-tui" => no_tui = true,
             "--no-color" => color = false,
             "-h" | "--help" => {
                 println!("{}", usage());
@@ -189,6 +197,7 @@ pub fn parse() -> Config {
         interface,
         ssid,
         bssid,
+        first,
         clients,
         whitelist,
         channel,
@@ -203,6 +212,7 @@ pub fn parse() -> Config {
         disable_csa,
         disable_anon,
         csa_channel,
+        no_tui,
     }
 }
 

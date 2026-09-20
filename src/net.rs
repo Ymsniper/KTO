@@ -3,13 +3,18 @@ use std::io;
 use std::mem;
 use std::os::raw::c_void;
 use std::os::unix::io::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 // Not exposed by the libc crate on all versions.
 const PACKET_IGNORE_OUTGOING: libc::c_int = 23;
 
 static SEND_ERR_WARNED: AtomicBool = AtomicBool::new(false);
+static FRAMES_SENT: AtomicU64 = AtomicU64::new(0);
+
+pub fn frames_sent() -> u64 {
+    FRAMES_SENT.load(Ordering::Relaxed)
+}
 
 pub fn ifindex(name: &str) -> Option<i32> {
     let c = CString::new(name).ok()?;
@@ -105,6 +110,7 @@ pub fn send(fd: RawFd, pkt: &[u8]) -> bool {
     for _ in 0..64 {
         let n = unsafe { libc::write(fd, pkt.as_ptr() as *const c_void, pkt.len()) };
         if n >= 0 {
+            FRAMES_SENT.fetch_add(1, Ordering::Relaxed);
             return true;
         }
         let err = io::Error::last_os_error();

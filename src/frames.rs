@@ -122,9 +122,11 @@ pub fn csa_beacon(
     radiotap(b)
 }
 
-/// Broadcast Channel Switch Announcement action frame (spectrum management).
-pub fn csa_action(bssid: &Mac, new_channel: u8, count: u8, mode: u8) -> Vec<u8> {
-    let mut b = mgmt_header(0xd0, 0x00, &BROADCAST, bssid, bssid, 0);
+/// Channel Switch Announcement action frame (spectrum management). Unlike the
+/// CSA beacon this can be aimed at a single client (`dst`), so it honors a
+/// whitelist; pass BROADCAST to herd every client at once.
+pub fn csa_action(dst: &Mac, bssid: &Mac, new_channel: u8, count: u8, mode: u8) -> Vec<u8> {
+    let mut b = mgmt_header(0xd0, 0x00, dst, bssid, bssid, 0);
     b.push(0x00); // category: spectrum management
     b.push(0x04); // action: channel switch announcement
     b.extend_from_slice(&[37, 3, mode, new_channel, count]);

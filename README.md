@@ -12,26 +12,32 @@ frame-level techniques that don't rely on forging protected management frames.
 > Authorized use only. Run this against networks you own or have written
 > permission to test. Unauthorized deauthentication is illegal in most places.
 
-## How it picks an attack
+## How it picks an attack, and the whitelist
 
-KTO reads the target's beacon and looks at the RSN information element to decide
-what the network supports, then chooses:
+By default KTO stays whitelist-safe: it sends **unicast** deauthentication and
+disassociation, both directions, to each non-whitelisted client it has seen
+transmit. Whitelisted MACs are never targeted. This drops any client that
+hasn't negotiated PMF, which covers all of WPA/WPA2 and any non-PMF client on a
+mixed network.
 
-- No PMF: deauthentication and disassociation frames, sent both directions
-  (AP to client and client to AP). This is the classic attack and the most
-  reliable when it applies.
-- PMF or WPA3: three password-free vectors that don't rely on forging protected
-  frames.
-  - CSA beacons: a spoofed beacon from the AP carrying a Channel Switch
-    Announcement that counts clients onto a dead channel. Beacons are never
-    protected by 802.11w, so this reaches PMF and WPA3 clients.
-  - CSA action frame to broadcast, same idea.
-  - Anonymous reassociation: a reassociation request to the AP with a broadcast
-    source address. Many APs answer by deauthenticating the broadcast address
-    themselves, so the AP does the kick and management-frame protection never
-    enters into it.
+PMF (802.11w) is the catch. It protects deauth, disassoc, and unicast action
+frames, so a PMF or WPA3 client ignores every forged per-client frame, including
+a unicast Channel Switch Announcement. There is no whitelist-safe way around
+that; it's exactly what PMF is designed to prevent. The only frames that still
+reach a PMF client are ones that can't be aimed at a single device:
 
-Use `--all-vectors` to fire everything regardless of what the AP advertises.
+- **CSA beacon**: a spoofed AP beacon carrying a Channel Switch Announcement
+  that counts clients onto a dead channel. Beacons are never protected, so this
+  gets through, but every client that hears it switches.
+- **Anonymous reassociation**: a reassociation request to the AP with a
+  broadcast source, which makes many APs deauthenticate the broadcast address
+  themselves. The AP does the kick, so PMF never enters into it, but it drops
+  every client.
+
+Both hit the whole BSS and can't honor a whitelist, so they are opt-in via
+`--broadcast` (which also adds a broadcast deauth). Use it when you need to
+disconnect PMF/WPA3 clients and can accept that whitelisted devices go down too.
+`--all-vectors` is a synonym for turning the broadcast vectors on.
 
 One honest caveat: WPA3 with PMF is built to resist forged management frames.
 No unauthenticated attacker can guarantee a kick against it. These vectors are
@@ -100,6 +106,7 @@ sudo ./target/release/kto -i wlan0mon -t "CorpNet" --all-vectors
 | `-i`, `--interface` | required | Wireless interface |
 | `-t`, `--target` | required | Target SSID |
 | `-b`, `--bssid` | auto | Target one AP by BSSID (band-steered / multi-AP SSIDs) |
+| `-f`, `--first` | off | Attack the first matching AP found (skip the picker) |
 | `-c`, `--channel` | auto | Lock to a channel, skip the discovery sweep |
 | `--client` | none | Always target these MACs, even if idle/unseen |
 | `-w`, `--whitelist` | none | Comma-separated MACs to spare |
@@ -107,7 +114,7 @@ sudo ./target/release/kto -i wlan0mon -t "CorpNet" --all-vectors
 | `-n`, `--count` | 8 | Frames per burst, per vector |
 | `-s`, `--sleep` | 0.05 | Seconds between attack rounds (small = continuous; raise to throttle) |
 | `--reason` | 7 | Deauth reason code (1 unspecified, 4 inactivity, 7 class-3) |
-| `--broadcast` | off | Also send broadcast deauth on non-PMF networks |
+| `--broadcast` | off | Also use broadcast / AP-wide vectors (ignores the whitelist) |
 | `--scan-only` | off | Discover clients, send nothing |
 | `--auto-monitor` | off | Enable monitor mode on start, restore on exit |
 | `--csa-channel` | 14 | Channel the CSA vectors herd clients onto |
@@ -115,13 +122,27 @@ sudo ./target/release/kto -i wlan0mon -t "CorpNet" --all-vectors
 | `--no-deauth` | off | Disable deauth/disassoc |
 | `--no-csa` | off | Disable the channel-switch vectors |
 | `--no-anon` | off | Disable anonymous reassociation |
+| `--no-tui` | off | Plain scrolling output instead of the live dashboard |
 | `--no-color` | off | Plain output |
 
 The interface MAC is whitelisted automatically so KTO never targets itself.
 
+## The dashboard
+
+On a real terminal KTO runs a full-screen dashboard: target details, a live
+client table, an event log, and a TX-rate sparkline, after a short boot
+animation. The client table's STATE column is the useful part, `UP` means the
+device is still transmitting (shrugging off the attack), `quiet` means it has
+gone silent and likely dropped. When several APs share the SSID you get a list
+to pick from with the arrow keys.
+
+Press `q` (or Esc, or Ctrl-C) to quit. Pipe the output somewhere, or pass
+`--no-tui`, and it falls back to plain scrolling logs, which is what you want
+for scripts or logging to a file.
+
 ## Stopping
 
-Ctrl+C stops cleanly, prints a per-client burst summary, and restores the
+Quitting stops cleanly, prints a per-client burst summary, and restores the
 interface to managed mode if KTO put it into monitor mode.
 
 ## License
