@@ -1,5 +1,10 @@
 # KTO - Kick Them Out
 
+
+https://github.com/user-attachments/assets/0ebf61af-c306-4825-b836-95df59052c27
+
+
+
 Point it at an SSID and it disconnects the devices on that network, including
 ones that reconnect. You give it the network name; it finds the access point,
 finds the clients, and picks a disconnection method that fits the network's
