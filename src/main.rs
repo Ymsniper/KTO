@@ -688,6 +688,13 @@ fn set_monitor(iface: &str) -> bool {
     sh("ip", &["link", "set", iface, "down"]);
     sh("iw", &["dev", iface, "set", "type", "monitor"]);
     sh("ip", &["link", "set", iface, "up"]);
+    // Intel iwlwifi (and other internal cards) park the receiver in power save,
+    // which drops almost every frame in monitor mode so the scan finds nothing.
+    // airmon-ng and AngryOxide both disable it; USB adapters don't need it, which
+    // is why they always worked. Verified on an iwlwifi AX card: without this the
+    // capture is empty, with it beacons come in normally.
+    sh("iw", &["dev", iface, "set", "power_save", "off"]);
+    sh("iwconfig", &[iface, "power", "off"]);
     std::thread::sleep(Duration::from_millis(300));
     // Confirm it actually took; the iw call can "succeed" while NM flips it back.
     is_monitor(iface)
