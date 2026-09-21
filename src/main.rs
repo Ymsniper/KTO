@@ -56,7 +56,10 @@ fn main() {
             good(&format!("{} set to monitor mode", cfg.interface));
             monitor_set = true;
         } else {
-            bad("Failed to enable monitor mode. Set it manually or check the interface name.");
+            bad(&format!(
+                "Could not put {0} in monitor mode. NetworkManager may still be holding it, or the driver may not support monitor mode. Try: sudo nmcli device set {0} managed no",
+                cfg.interface
+            ));
             exit(1);
         }
     }
@@ -86,6 +89,15 @@ fn main() {
     let mut whitelist = cfg.whitelist.clone();
     if let Some(mac) = net::iface_mac(&cfg.interface) {
         whitelist.insert(mac);
+    }
+
+    // A managed interface can't scan or inject. This is the usual reason an
+    // internal card "finds nothing": NetworkManager keeps it in managed mode.
+    if !cfg.auto_monitor && !is_monitor(&cfg.interface) {
+        warn(&format!(
+            "{} is not in monitor mode; the scan and injection won't work. Pass --auto-monitor to let KTO handle it (NetworkManager keeps internal cards in managed mode).",
+            cfg.interface
+        ));
     }
 
     if !tui_mode {
@@ -668,16 +680,52 @@ fn set_channel(iface: &str, channel: u8) {
 }
 
 fn set_monitor(iface: &str) -> bool {
+    // Hand the interface off from NetworkManager first. On an internal card NM
+    // keeps re-managing it, so `iw set type monitor` won't stick and the channel
+    // hops later fail with EBUSY, which is why the scan finds nothing. External
+    // adapters are usually unmanaged, so they work without this.
+    release_from_manager(iface);
     sh("ip", &["link", "set", iface, "down"]);
-    let ok = sh("iw", &["dev", iface, "set", "type", "monitor"]);
+    sh("iw", &["dev", iface, "set", "type", "monitor"]);
     sh("ip", &["link", "set", iface, "up"]);
-    ok
+    std::thread::sleep(Duration::from_millis(300));
+    // Confirm it actually took; the iw call can "succeed" while NM flips it back.
+    is_monitor(iface)
 }
 
 fn restore_managed(iface: &str) {
     sh("ip", &["link", "set", iface, "down"]);
     sh("iw", &["dev", iface, "set", "type", "managed"]);
     sh("ip", &["link", "set", iface, "up"]);
+    // Give it back to NetworkManager so the machine reconnects normally.
+    sh("nmcli", &["device", "set", iface, "managed", "yes"]);
+    sh("nmcli", &["device", "connect", iface]);
+}
+
+/// Detach one interface from NetworkManager so monitor mode can hold. Works
+/// whether NM's backend is wpa_supplicant or iwd, is a no-op if nmcli isn't
+/// installed, and only touches this interface so other adapters keep working.
+fn release_from_manager(iface: &str) {
+    sh("nmcli", &["device", "disconnect", iface]);
+    sh("nmcli", &["device", "set", iface, "managed", "no"]);
+    sh("rfkill", &["unblock", "wlan"]);
+    std::thread::sleep(Duration::from_millis(400));
+}
+
+/// The 802.11 type of an interface ("monitor", "managed", ...), read from `iw`.
+fn iface_type(iface: &str) -> Option<String> {
+    let out = Command::new("iw")
+        .args(["dev", iface, "info"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("type ").map(|t| t.trim().to_string()))
+}
+
+fn is_monitor(iface: &str) -> bool {
+    iface_type(iface).as_deref() == Some("monitor")
 }
 
 fn default_channels() -> Vec<u8> {
