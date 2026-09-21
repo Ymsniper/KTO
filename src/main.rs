@@ -91,13 +91,17 @@ fn main() {
         whitelist.insert(mac);
     }
 
-    // A managed interface can't scan or inject. This is the usual reason an
-    // internal card "finds nothing": NetworkManager keeps it in managed mode.
-    if !cfg.auto_monitor && !is_monitor(&cfg.interface) {
-        warn(&format!(
-            "{} is not in monitor mode; the scan and injection won't work. Pass --auto-monitor to let KTO handle it (NetworkManager keeps internal cards in managed mode).",
-            cfg.interface
-        ));
+    // When the user set monitor mode up themselves, KTO didn't run set_monitor,
+    // so disable power save here too (an internal Intel card captures nothing
+    // otherwise) and warn if the interface isn't actually in monitor mode.
+    if !cfg.auto_monitor {
+        disable_power_save(&cfg.interface);
+        if !is_monitor(&cfg.interface) {
+            warn(&format!(
+                "{} is not in monitor mode; the scan and injection won't work. Pass --auto-monitor to let KTO handle it (NetworkManager keeps internal cards in managed mode).",
+                cfg.interface
+            ));
+        }
     }
 
     if !tui_mode {
@@ -688,16 +692,21 @@ fn set_monitor(iface: &str) -> bool {
     sh("ip", &["link", "set", iface, "down"]);
     sh("iw", &["dev", iface, "set", "type", "monitor"]);
     sh("ip", &["link", "set", iface, "up"]);
-    // Intel iwlwifi (and other internal cards) park the receiver in power save,
-    // which drops almost every frame in monitor mode so the scan finds nothing.
-    // airmon-ng and AngryOxide both disable it; USB adapters don't need it, which
-    // is why they always worked. Verified on an iwlwifi AX card: without this the
-    // capture is empty, with it beacons come in normally.
-    sh("iw", &["dev", iface, "set", "power_save", "off"]);
-    sh("iwconfig", &[iface, "power", "off"]);
+    disable_power_save(iface);
     std::thread::sleep(Duration::from_millis(300));
     // Confirm it actually took; the iw call can "succeed" while NM flips it back.
     is_monitor(iface)
+}
+
+/// Turn Wi-Fi power save off. Intel iwlwifi (and other internal cards) park the
+/// receiver in power save, dropping almost every frame in monitor mode, so the
+/// scan finds nothing. airmon-ng and AngryOxide both disable it; USB adapters
+/// don't need it, which is why they always worked. Verified on an iwlwifi AX
+/// card: without this the capture is empty, with it beacons come in normally.
+/// Best-effort and a no-op on adapters that don't need it.
+fn disable_power_save(iface: &str) {
+    sh("iw", &["dev", iface, "set", "power_save", "off"]);
+    sh("iwconfig", &[iface, "power", "off"]);
 }
 
 fn restore_managed(iface: &str) {
